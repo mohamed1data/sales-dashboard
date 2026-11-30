@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { fetchAll } from '../lib/paged';
 import { money, num, unitAr } from '../lib/format';
 
 // price list for reps: only what a rep may know (no factory price: it lives in a manager-only table)
@@ -10,7 +11,7 @@ export default function RepPrices() {
   const [q, setQ] = useState('');
   const [err, setErr] = useState('');
   useEffect(() => {
-    supabase.from('products').select('id,name,aliases,unit,alt_units,default_price,min_price').eq('active', true).order('name').then(({ data, error }) => {
+    fetchAll((a, b) => supabase.from('products').select('id,name,aliases,unit,alt_units,default_price,min_price').eq('active', true).order('name').order('id').range(a, b)).then(({ data, error }) => {
       if (error) return setErr(error.message);
       setRows(data);
     });

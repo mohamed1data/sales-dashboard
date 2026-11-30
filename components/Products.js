@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { fetchAll } from '../lib/paged';
 import { money, num, unitAr, dateTime } from '../lib/format';
 
 const UNITS = ['كرتونة', 'علبة', 'باكو', 'قطعة', 'كيس', 'دستة', 'شوال', 'زجاجة', 'كيلو'];
@@ -24,9 +25,9 @@ export default function Products() {
 
   const load = useCallback(async () => {
     const [p, c, r] = await Promise.all([
-      supabase.from('products').select('id,name,aliases,unit,alt_units,default_price,min_price,active').order('name'),
-      supabase.from('product_costs').select('product_id,cost_price'),
-      supabase.from('product_requests').select('name,last_seen').order('last_seen', { ascending: false }),
+      fetchAll((a, b) => supabase.from('products').select('id,name,aliases,unit,alt_units,default_price,min_price,active').order('name').order('id').range(a, b)),
+      fetchAll((a, b) => supabase.from('product_costs').select('product_id,cost_price').order('product_id').range(a, b)),
+      fetchAll((a, b) => supabase.from('product_requests').select('name,last_seen').order('last_seen', { ascending: false }).order('name').range(a, b)),
     ]);
     if (p.error) return setErr(p.error.message + ' — شغّل catalog.sql في Supabase لو لسه ما اتشغّلش.');
     setErr('');

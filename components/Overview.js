@@ -8,22 +8,25 @@ import { money, num, shortDay } from '../lib/format';
 // raw visits to the browser. This stays accurate beyond the old 1,000-row limit.
 export default function Overview() {
   const [range, setRange] = useState('today');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
   const [stats, setStats] = useState(null);
   const [err, setErr] = useState('');
 
   useEffect(() => {
     let live = true;
+    if (range === 'custom' && !(from && to && to >= from)) return undefined;     // wait until both dates are picked
     setStats(null); setErr('');
-    supabase.rpc('dashboard_overview', { p_range: range }).then(({ data, error }) => {
+    supabase.rpc('dashboard_overview_v2', range === 'custom' ? { p_range: range, p_from: from, p_to: to } : { p_range: range }).then(({ data, error }) => {
       if (!live) return;
       if (error) return setErr(error.message);
       setStats(data);
     });
     return () => { live = false; };
-  }, [range]);
+  }, [range, from, to]);
 
   if (err) return <div className="card err">حصل خطأ في تحميل البيانات: {err}</div>;
-  if (!stats) return <div className="muted">جاري التحميل…</div>;
+  if (!stats) return <div className="muted">{range === 'custom' ? 'اختار تاريخ البداية والنهاية.' : 'جاري التحميل…'}</div>;
 
   const days = (stats.days || []).map((d) => ({ ...d, val: Number(d.val || 0), label: shortDay(d.k + 'T12:00:00Z') }));
   const byRep = stats.byRep || [];
@@ -32,9 +35,15 @@ export default function Overview() {
   return (
     <>
       <div className="row">
-        {[['today', 'النهارده'], ['week', 'آخر 7 أيام'], ['month', 'الشهر ده']].map(([k, l]) => (
+        {[['today', 'النهارده'], ['week', 'آخر 7 أيام'], ['month', 'الشهر ده'], ['year', 'السنة دي'], ['all', 'كل الفترة'], ['custom', 'من تاريخ لتاريخ']].map(([k, l]) => (
           <button key={k} className={'btn' + (range === k ? ' primary' : '')} onClick={() => setRange(k)}>{l}</button>
         ))}
+        {range === 'custom' && (
+          <>
+            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} title="من" />
+            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} title="إلى" />
+          </>
+        )}
       </div>
       <div className="kpis">
         <div className="kpi"><div className="l">عدد الزيارات المؤكدة</div><div className="v">{num(stats.visits)}</div></div>

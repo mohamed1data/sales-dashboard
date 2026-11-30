@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { supabase } from '../lib/supabase';
+import { supabase, TZ } from '../lib/supabase';
 import { dateTime, dayKey, todayKey, mapsLink, num } from '../lib/format';
 
 const emptyForm = { name: '', telegram_id: '', phone: '' };
@@ -28,23 +28,19 @@ export default function Reps({ tenant }) {
   const [msg, setMsg] = useState('');
 
   const load = useCallback(async () => {
-    const since = new Date(Date.now() - 2 * 86400000).toISOString();
-    const [r, s, v, q] = await Promise.all([
+    const [r, s, c, q] = await Promise.all([
       supabase.from('reps').select('id,name,telegram_id,phone,active,email,auth_user_id').order('name'),
       supabase.from('rep_sessions').select('rep_id,lat,lng,location_at'),
-      supabase.from('visits').select('rep_id,created_at,status').gte('created_at', since).neq('status', 'cancelled').limit(1000),
+      supabase.rpc('reps_today_counts', { p_timezone: TZ }),          // exact counts, computed in the database (no 1,000-row cap)
       supabase.from('rep_requests').select('telegram_id,first_name,last_name,username,last_seen').order('last_seen', { ascending: false }),
     ]);
-    const e = r.error || s.error || v.error || q.error;
+    const e = r.error || s.error || c.error || q.error;
     if (e) return setErr(e.message);
     const sess = Object.fromEntries(s.data.map((x) => [x.rep_id, x]));
-    const t = todayKey();
+    const cnt = Object.fromEntries(c.data.map((x) => [x.rep_id, x]));
     setErr('');
     setRequests(q.data);
-    setRows(r.data.map((x) => {
-      const mine = v.data.filter((y) => y.rep_id === x.id && dayKey(y.created_at) === t);
-      return { ...x, sess: sess[x.id], today: mine.filter((y) => y.status === 'confirmed').length, drafts: mine.filter((y) => y.status === 'draft').length };
-    }));
+    setRows(r.data.map((x) => ({ ...x, sess: sess[x.id], today: Number((cnt[x.id] || {}).confirmed || 0), drafts: Number((cnt[x.id] || {}).drafts || 0) })));
   }, []);
   useEffect(() => { load(); }, [load]);
 

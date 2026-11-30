@@ -1,51 +1,74 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { money, num, dateTime, unitAr, STATUS_LABEL } from '../lib/format';
 import InvoicePhoto from './InvoicePhoto';
 import VoicePlayer from './VoicePlayer';
 
 const SELECT = 'id,created_at,kind,source,invoice_no,invoice_date,declared_total,status,notes,photo_path,voice_path,transcript,reps(name),stock_issue_items(product_text,quantity,unit,unit_price,line_total)';
+const PAGE = 50;
 
+// Custody per rep: exact totals come from the database (one row per rep), the items of a rep load when you open him.
+// Invoices: every invoice ever, 50 per page, filtered by rep in the database.
 export default function Stock({ mine = false }) {
-  const [stock, setStock] = useState(null);
+  const [custody, setCustody] = useState(null);
   const [reps, setReps] = useState([]);
-  const [issues, setIssues] = useState(null);
+  const [drafts, setDrafts] = useState(0);
+  const [openRep, setOpenRep] = useState(null);
+  const [items, setItems] = useState({});            // rep_id -> rows of rep_stock
+  const [issues, setIssues] = useState([]);
+  const [more, setMore] = useState(false);
+  const [loadingI, setLoadingI] = useState(true);
   const [err, setErr] = useState('');
   const [open, setOpen] = useState(null);
   const [view, setView] = useState('custody');
   const [repFilter, setRepFilter] = useState('');
+  const seq = useRef(0);
 
   useEffect(() => {
     (async () => {
-      const [s, r, i] = await Promise.all([
-        supabase.from('rep_stock').select('rep_id,item,unit,received,sold,on_hand,on_hand_value'),
+      const [c, r, d] = await Promise.all([
+        supabase.rpc('custody_by_rep'),
         supabase.from('reps').select('id,name').order('name'),
-        supabase.from('stock_issues').select(SELECT).order('created_at', { ascending: false }).limit(150),
+        supabase.from('stock_issues').select('id', { count: 'exact', head: true }).eq('status', 'draft'),
       ]);
-      const e = s.error || r.error || i.error;
+      const e = c.error || r.error || d.error;
       if (e) return setErr(e.message);
-      setStock(s.data); setReps(r.data); setIssues(i.data);
+      setCustody(c.data); setReps(r.data); setDrafts(d.count || 0);
+      if (mine && c.data.length === 1) setOpenRep(c.data[0].rep_id);     // a rep sees his own list opened
     })();
-  }, []);
+  }, [mine]);
 
-  const byRep = useMemo(() => {
-    if (!stock) return [];
-    return reps.map((r) => {
-      const items = stock.filter((x) => x.rep_id === r.id && (Number(x.received) !== 0 || Number(x.sold) !== 0));
-      const value = items.reduce((s, x) => s + Number(x.on_hand_value || 0), 0);
-      const negative = items.filter((x) => Number(x.on_hand) < 0).length;
-      return { ...r, items, value, negative };
-    }).filter((r) => r.items.length > 0 && (!repFilter || r.id === repFilter));
-  }, [stock, reps, repFilter]);
+  useEffect(() => {
+    if (!openRep || items[openRep]) return;
+    supabase.from('rep_stock').select('item,unit,received,sold,on_hand,on_hand_value').eq('rep_id', openRep).order('item').then(({ data, error }) => {
+      if (error) return setErr(error.message);
+      setItems((m) => ({ ...m, [openRep]: data.filter((x) => Number(x.received) !== 0 || Number(x.sold) !== 0) }));
+    });
+  }, [openRep, items]);
+
+  const loadIssues = useCallback(async (offset, replace) => {
+    const my = ++seq.current;
+    setLoadingI(true);
+    let q = supabase.from('stock_issues').select(SELECT).order('created_at', { ascending: false }).range(offset, offset + PAGE);
+    if (repFilter) q = q.eq('rep_id', repFilter);
+    const { data, error } = await q;
+    if (my !== seq.current) return;
+    setLoadingI(false);
+    if (error) return setErr(error.message);
+    setMore(data.length > PAGE);
+    const page = data.slice(0, PAGE);
+    setIssues((old) => (replace ? page : old.concat(page)));
+  }, [repFilter]);
+  useEffect(() => { if (view === 'invoices') loadIssues(0, true); }, [view, loadIssues]);
 
   if (err) return <div className="card err">{err}</div>;
-  if (!stock || !issues) return <div className="muted">جاري التحميل…</div>;
+  if (!custody) return <div className="muted">جاري التحميل…</div>;
 
-  const totalValue = byRep.reduce((s, r) => s + r.value, 0);
-  const totalNeg = byRep.reduce((s, r) => s + r.negative, 0);
-  const shownIssues = issues.filter((x) => !repFilter || (x.reps && reps.find((r) => r.id === repFilter && r.name === x.reps.name)));
+  const shownCustody = custody.filter((r) => !repFilter || r.rep_id === repFilter);
+  const totalValue = shownCustody.reduce((s, r) => s + Number(r.value), 0);
+  const totalNeg = shownCustody.reduce((s, r) => s + Number(r.negative_items), 0);
   const issueTotal = (x) => (x.stock_issue_items || []).reduce((s, i) => s + Number(i.line_total || 0), 0);
 
   return (
@@ -53,7 +76,7 @@ export default function Stock({ mine = false }) {
       <div className="kpis">
         <div className="kpi"><div className="l">{mine ? 'قيمة عهدتي' : 'قيمة العهدة عند المناديب'}</div><div className="v">{money(totalValue)}</div></div>
         <div className={'kpi' + (totalNeg ? ' danger' : '')}><div className="l">أصناف رصيدها سالب</div><div className="v">{num(totalNeg)}</div></div>
-        <div className="kpi"><div className="l">فواتير غير مؤكدة</div><div className="v">{num(issues.filter((x) => x.status === 'draft').length)}</div></div>
+        <div className="kpi"><div className="l">فواتير غير مؤكدة</div><div className="v">{num(drafts)}</div></div>
       </div>
 
       <div className="row">
@@ -69,25 +92,34 @@ export default function Stock({ mine = false }) {
 
       {view === 'custody' && (
         <>
-          {byRep.length === 0 && <div className="card muted">مفيش عهدة مسجّلة لسه. أول ما مندوب يأكّد فاتورة استلام هتظهر هنا.</div>}
-          {byRep.map((r) => (
-            <div className="card" key={r.id}>
-              <h2>{mine ? 'عهدتي' : r.name} — {money(r.value)}{r.negative > 0 && <span className="chip cancelled" style={{ marginInlineStart: 8 }}>{r.negative} رصيد سالب</span>}</h2>
-              <div className="scroll"><table className="table stack">
-                <thead><tr><th>الصنف</th><th>استلم</th><th>باع</th><th>معاه</th><th>القيمة</th></tr></thead>
-                <tbody>
-                  {r.items.map((x, k) => (
-                    <tr key={k}>
-                      <td data-label="">{x.item}</td>
-                      <td data-label="استلم">{num(x.received)} {unitAr(x.unit)}</td>
-                      <td data-label="باع">{num(x.sold)}</td>
-                      <td data-label="معاه" className={Number(x.on_hand) < 0 ? 'neg' : ''}>{num(x.on_hand)}</td>
-                      <td data-label="القيمة">{num(x.on_hand_value)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
-              {r.negative > 0 && <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>{mine ? '⚠️ الرصيد السالب معناه إنك بعت أكتر من اللي استلمته في الفواتير المؤكدة: غالبًا فاتورة ناقصة، ابعتها للبوت.' : '⚠️ الرصيد السالب معناه إن المندوب باع أكتر من اللي استلمه في الفواتير المؤكدة: غالبًا فاتورة ناقصة أو كمية غلط.'}</div>}
+          {shownCustody.length === 0 && <div className="card muted">مفيش عهدة مسجّلة لسه. أول ما مندوب يأكّد فاتورة استلام هتظهر هنا.</div>}
+          {shownCustody.map((r) => (
+            <div className="card" key={r.rep_id}>
+              <h2 style={{ cursor: 'pointer' }} onClick={() => setOpenRep(openRep === r.rep_id ? null : r.rep_id)}>
+                {openRep === r.rep_id ? '▾ ' : '▸ '}{mine ? 'عهدتي' : r.rep_name} — {money(r.value)}
+                {Number(r.negative_items) > 0 && <span className="chip cancelled" style={{ marginInlineStart: 8 }}>{num(r.negative_items)} رصيد سالب</span>}
+                <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}> · {num(r.items)} صنف</span>
+              </h2>
+              {openRep === r.rep_id && !items[r.rep_id] && <div className="muted">جاري التحميل…</div>}
+              {openRep === r.rep_id && items[r.rep_id] && (
+                <>
+                  <div className="scroll"><table className="table stack">
+                    <thead><tr><th>الصنف</th><th>استلم</th><th>باع</th><th>معاه</th><th>القيمة</th></tr></thead>
+                    <tbody>
+                      {items[r.rep_id].map((x, k) => (
+                        <tr key={k}>
+                          <td data-label="">{x.item}</td>
+                          <td data-label="استلم">{num(x.received)} {unitAr(x.unit)}</td>
+                          <td data-label="باع">{num(x.sold)}</td>
+                          <td data-label="معاه" className={Number(x.on_hand) < 0 ? 'neg' : ''}>{num(x.on_hand)}</td>
+                          <td data-label="القيمة">{num(x.on_hand_value)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table></div>
+                  {Number(r.negative_items) > 0 && <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>{mine ? '⚠️ الرصيد السالب معناه إنك بعت أكتر من اللي استلمته في الفواتير المؤكدة: غالبًا فاتورة ناقصة، ابعتها للبوت.' : '⚠️ الرصيد السالب معناه إن المندوب باع أكتر من اللي استلمه في الفواتير المؤكدة: غالبًا فاتورة ناقصة أو كمية غلط.'}</div>}
+                </>
+              )}
             </div>
           ))}
         </>
@@ -95,8 +127,8 @@ export default function Stock({ mine = false }) {
 
       {view === 'invoices' && (
         <div className="card">
-          {shownIssues.length === 0 && <div className="muted">مفيش فواتير.</div>}
-          {shownIssues.map((x) => (
+          {!loadingI && issues.length === 0 && <div className="muted">مفيش فواتير.</div>}
+          {issues.map((x) => (
             <div key={x.id} className="visit" onClick={() => setOpen(open === x.id ? null : x.id)}>
               <div className="head">
                 <div>
@@ -127,6 +159,8 @@ export default function Stock({ mine = false }) {
               )}
             </div>
           ))}
+          {loadingI && <div className="muted">جاري التحميل…</div>}
+          {!loadingI && more && <button className="btn" onClick={() => loadIssues(issues.length, false)}>تحميل المزيد</button>}
         </div>
       )}
     </>

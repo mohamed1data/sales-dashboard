@@ -1,37 +1,50 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { money, num, dateTime, mapsLink, unitAr, TYPE_LABEL, STATUS_LABEL } from '../lib/format';
 import VoicePlayer from './VoicePlayer';
 
 const SELECT = 'id,created_at,status,visit_type,lat,lng,transcript,raw_text,voice_path,extra_voice_paths,client_notes,next_visit_at,reps(name),clients(name),visit_items(product_text,quantity,unit,unit_price,line_total),payments(amount,method)';
 const METHOD = { cash: 'كاش', transfer: 'تحويل', cheque: 'شيك' };
+const PAGE = 50;
 
+// ALL the visits of ANY period: filters (rep, status, dates, client name) run in the database, 50 per page, "load more".
 export default function Visits({ mine = false }) {
   const [reps, setReps] = useState([]);
   const [f, setF] = useState({ rep: '', status: '', from: '', to: '', q: '' });
-  const [rows, setRows] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [more, setMore] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(null);
   const [err, setErr] = useState('');
+  const seq = useRef(0);
 
   useEffect(() => { supabase.from('reps').select('id,name').order('name').then(({ data }) => setReps(data || [])); }, []);
 
-  useEffect(() => {
-    (async () => {
-      setRows(null);
-      let q = supabase.from('visits').select(SELECT).order('created_at', { ascending: false }).limit(200);
-      if (f.rep) q = q.eq('rep_id', f.rep);
-      if (f.status) q = q.eq('status', f.status);
-      if (f.from) q = q.gte('created_at', new Date(f.from + 'T00:00:00').toISOString());
-      if (f.to) q = q.lte('created_at', new Date(f.to + 'T23:59:59').toISOString());
-      const { data, error } = await q;
-      if (error) return setErr(error.message);
-      setErr(''); setRows(data);
-    })();
-  }, [f.rep, f.status, f.from, f.to]);
+  const load = useCallback(async (offset, replace) => {
+    const my = ++seq.current;
+    setLoading(true);
+    const nameFilter = f.q.trim();
+    let q = supabase.from('visits').select(nameFilter ? SELECT.replace('clients(name)', 'clients!inner(name)') : SELECT)
+      .order('created_at', { ascending: false }).range(offset, offset + PAGE);   // PAGE+1 rows: the extra one tells us if there is more
+    if (f.rep) q = q.eq('rep_id', f.rep);
+    if (f.status) q = q.eq('status', f.status);
+    if (f.from) q = q.gte('created_at', new Date(f.from + 'T00:00:00').toISOString());
+    if (f.to) q = q.lte('created_at', new Date(f.to + 'T23:59:59').toISOString());
+    if (nameFilter) q = q.ilike('clients.name', '%' + nameFilter + '%');
+    const { data, error } = await q;
+    if (my !== seq.current) return;
+    setLoading(false);
+    if (error) return setErr(error.message);
+    setErr('');
+    setMore(data.length > PAGE);
+    const page = data.slice(0, PAGE);
+    setRows((old) => (replace ? page : old.concat(page)));
+  }, [f.rep, f.status, f.from, f.to, f.q]);
 
-  const shown = (rows || []).filter((r) => !f.q || ((r.clients && r.clients.name) || '').includes(f.q));
+  useEffect(() => { const t = setTimeout(() => load(0, true), 300); return () => clearTimeout(t); }, [load]);
+
   const total = (r) => (r.visit_items || []).reduce((s, i) => s + Number(i.line_total || 0), 0);
   const paid = (r) => (r.payments || []).reduce((s, p) => s + Number(p.amount || 0), 0);
 
@@ -55,9 +68,9 @@ export default function Visits({ mine = false }) {
         <input placeholder="بحث باسم العميل" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} />
       </div>
       {err && <div className="err">{err}</div>}
-      {!rows && !err && <div className="muted">جاري التحميل…</div>}
-      {rows && shown.length === 0 && <div className="muted">مفيش زيارات.</div>}
-      {shown.map((r) => (
+      {loading && rows.length === 0 && !err && <div className="muted">جاري التحميل…</div>}
+      {!loading && rows.length === 0 && !err && <div className="muted">مفيش زيارات.</div>}
+      {rows.map((r) => (
         <div key={r.id} className="visit" onClick={() => setOpen(open === r.id ? null : r.id)}>
           <div className="head">
             <div>
@@ -90,7 +103,8 @@ export default function Visits({ mine = false }) {
           )}
         </div>
       ))}
-      {rows && rows.length === 200 && <div className="muted">بيعرض آخر 200 زيارة. ضيّق الفلتر لو عايز أقدم.</div>}
+      {loading && rows.length > 0 && <div className="muted">جاري التحميل…</div>}
+      {!loading && more && <button className="btn" onClick={() => load(rows.length, false)}>تحميل المزيد</button>}
     </div>
   );
 }
