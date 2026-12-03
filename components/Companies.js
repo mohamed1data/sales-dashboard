@@ -12,7 +12,12 @@ const genPassword = () => {
   return Array.from(a, (x) => chars[x % chars.length]).join('');
 };
 const inviteLink = (code) => (BOT ? `https://t.me/${BOT}?start=${code}` : '');
-const emptyForm = () => ({ name: '', email: '', password: genPassword(), rep_limit: '5' });
+const emptyForm = () => ({ name: '', email: '', password: genPassword(), rep_limit: '5', period: 'trial7', amount: '' });
+const STATUS = {
+  owner: ['شركتك أنت', 'confirmed'], trial: ['تجربة', 'draft'], active: ['اشتراك شغّال', 'confirmed'],
+  expiring: ['ينتهي قريب', 'draft'], expired: ['منتهي', 'cancelled'], suspended: ['موقوف', 'cancelled'],
+};
+const dayFmt = (iso) => new Date(iso).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' });
 
 // FOUNDER PANEL: companies (tenants), their rep limit, managers and invite links
 export default function Companies() {
@@ -49,7 +54,7 @@ export default function Companies() {
     e.preventDefault();
     setBusy(true);
     try {
-      await callApi({ action: 'create', name: form.name, email: form.email, password: form.password, rep_limit: form.rep_limit });
+      await callApi({ action: 'create', name: form.name, email: form.email, password: form.password, rep_limit: form.rep_limit, period: form.period, amount: form.amount });
       setCreds({ title: form.name, email: form.email.trim().toLowerCase(), password: form.password });
       setForm(emptyForm()); setShowForm(false); load();
     } catch (x) { flash(x.message); }
@@ -70,6 +75,32 @@ export default function Companies() {
     if (error) return flash(error.message);
     load();
   }
+  // ---- subscriptions ----
+  async function renew(r) {
+    const a = prompt('كام جنيه دفع؟ (اختياري، بيتسجّل في سجل المدفوعات). هيتجدد 30 يوم.', '');
+    if (a === null) return;
+    const amount = a.trim() === '' ? null : Number(a);
+    if (amount !== null && !(amount >= 0)) return flash('المبلغ غير صحيح');
+    const { error } = await supabase.rpc('renew_tenant', { p_tenant: r.tenant_id, p_days: 30, p_amount: amount, p_note: null });
+    if (error) return flash(error.message);
+    flash('✅ اتجدد 30 يوم'); load();
+  }
+  async function startTrial(r) {
+    if (!confirm('تجربة 7 أيام من دلوقتي لـ «' + r.name + '»؟')) return;
+    const { error } = await supabase.rpc('set_subscription_end', { p_tenant: r.tenant_id, p_ends: new Date(Date.now() + 7 * 86400000).toISOString(), p_trial: true });
+    if (error) return flash(error.message);
+    load();
+  }
+  async function setEnd(r) {
+    const v = prompt('تاريخ انتهاء الاشتراك (YYYY-MM-DD)، أو سيبه فاضي لو من غير تاريخ:', r.subscription_ends_at ? r.subscription_ends_at.slice(0, 10) : '');
+    if (v === null) return;
+    const ends = v.trim() === '' ? null : new Date(v.trim() + 'T23:59:59').toISOString();
+    if (ends !== null && Number.isNaN(Date.parse(ends))) return flash('التاريخ غير صحيح');
+    const { error } = await supabase.rpc('set_subscription_end', { p_tenant: r.tenant_id, p_ends: ends, p_trial: false });
+    if (error) return flash(error.message);
+    load();
+  }
+
   async function addManager(e) {
     e.preventDefault();
     setBusy(true);
@@ -120,6 +151,12 @@ export default function Companies() {
             <input placeholder="كلمة السر (8+)" dir="ltr" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
             <button className="btn" type="button" onClick={() => setForm({ ...form, password: genPassword() })}>🎲 توليد</button>
             <input placeholder="أقصى عدد مناديب (فاضي = من غير حد)" inputMode="numeric" dir="ltr" value={form.rep_limit} onChange={(e) => setForm({ ...form, rep_limit: e.target.value })} />
+            <select value={form.period} onChange={(e) => setForm({ ...form, period: e.target.value })}>
+              <option value="trial7">تجربة 7 أيام</option>
+              <option value="sub30">اشتراك 30 يوم (مدفوع)</option>
+              <option value="none">من غير تاريخ انتهاء</option>
+            </select>
+            {form.period === 'sub30' && <input placeholder="المبلغ المدفوع (جنيه)" inputMode="decimal" dir="ltr" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />}
             <button className="btn primary" disabled={busy}>{busy ? '…' : 'إنشاء الشركة'}</button>
             <div className="muted" style={{ fontSize: 13, flexBasis: '100%' }}>بيتعمل للمدير حساب دخول للوحة، وكل شركة بيانتها (مناديب، عملاء، أصناف، عهدة) منفصلة تمامًا عن باقي الشركات.</div>
           </form>
@@ -134,14 +171,24 @@ export default function Companies() {
           <div className="card" key={r.tenant_id} style={r.active ? undefined : { opacity: 0.7 }}>
             <h2>
               {r.name}
-              {r.is_owner && <span className="chip confirmed" style={{ marginInlineStart: 8 }}>شركتك أنت</span>}
-              {!r.active && <span className="chip cancelled" style={{ marginInlineStart: 8 }}>موقوفة</span>}
+              {r.status && STATUS[r.status] && <span className={'chip ' + STATUS[r.status][1]} style={{ marginInlineStart: 8 }}>{STATUS[r.status][0]}</span>}
             </h2>
             <div className="kpis">
               <div className={'kpi' + (full ? ' danger' : '')}><div className="l">المناديب النشطين</div><div className="v">{num(r.reps_active)} / {r.rep_limit == null ? '∞' : num(r.rep_limit)}</div></div>
               <div className="kpi"><div className="l">زيارات مؤكدة (30 يوم)</div><div className="v">{num(r.visits_30d)}</div></div>
               <div className="kpi"><div className="l">آخر نشاط</div><div className="v" style={{ fontSize: 14 }}>{r.last_visit ? dateTime(r.last_visit) : '—'}</div></div>
             </div>
+            {!r.is_owner && (
+              <div className="row">
+                <span className="muted" style={{ fontSize: 13 }}>
+                  {r.subscription_ends_at ? 'ينتهي ' + dayFmt(r.subscription_ends_at) + (r.days_left != null ? ' — ' + (r.days_left <= 0 ? 'خلص' : 'باقي ' + r.days_left + ' يوم') : '') : 'من غير تاريخ انتهاء'}
+                  {Number(r.paid_total) > 0 ? ' · مدفوع ' + num(r.paid_total) + ' جنيه' : ''}
+                </span>
+                <button className="btn ok" onClick={() => renew(r)}>✅ تجديد 30 يوم</button>
+                <button className="btn" onClick={() => startTrial(r)}>🧪 تجربة 7 أيام</button>
+                <button className="btn" onClick={() => setEnd(r)}>📅 تاريخ مخصص</button>
+              </div>
+            )}
             <div className="row">
               <input style={{ maxWidth: 190 }} placeholder="حد المناديب (فاضي = بلا حد)" inputMode="numeric" dir="ltr"
                 value={typed !== undefined ? typed : (r.rep_limit == null ? '' : String(r.rep_limit))}

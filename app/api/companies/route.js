@@ -52,10 +52,17 @@ export async function POST(req) {
         rep_limit = Number(body.rep_limit);
         if (!Number.isInteger(rep_limit) || rep_limit < 0) return json({ error: 'حد المناديب لازم يكون رقم صحيح' }, 400);
       }
-      const { data: t, error: terr } = await admin.from('tenants').insert({ name, rep_limit }).select('id,invite_code').single();
+      // period: 'trial7' (free trial, 7 days) | 'sub30' (paid, 30 days) | 'none' (no end date)
+      const period = String(body.period || 'trial7');
+      const ends = period === 'trial7' ? new Date(Date.now() + 7 * 86400000).toISOString() : period === 'sub30' ? new Date(Date.now() + 30 * 86400000).toISOString() : null;
+      const { data: t, error: terr } = await admin.from('tenants').insert({ name, rep_limit, subscription_ends_at: ends, is_trial: period === 'trial7' }).select('id,invite_code').single();
       if (terr) return json({ error: terr.message }, 400);
       try { await createManager(t.id); }
       catch (e) { await admin.from('tenants').delete().eq('id', t.id); return json({ error: e.message }, 400); }
+      if (period === 'sub30') {
+        const amount = body.amount === undefined || body.amount === null || String(body.amount).trim() === '' ? null : Number(body.amount);
+        await admin.from('subscription_payments').insert({ tenant_id: t.id, amount: Number.isFinite(amount) ? amount : null, days: 30, note: 'اشتراك أول' });
+      }
       return json({ ok: true, tenant_id: t.id, invite_code: t.invite_code });
     }
 

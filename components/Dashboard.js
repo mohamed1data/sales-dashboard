@@ -27,6 +27,7 @@ export default function Dashboard({ session }) {
   const [role, setRole] = useState(undefined); // 'manager' | 'rep' | 'none'
   const [rep, setRep] = useState(null);
   const [ctx, setCtx] = useState(null); // {role:'founder'|'manager', tenant_name, rep_limit, invite_code, ...}
+  const [expired, setExpired] = useState(null); // the company's subscription ended (or it was suspended)
   const [overlap, setOverlap] = useState(false); // this login is a manager AND linked to a rep (misconfiguration)
 
   useEffect(() => {
@@ -50,8 +51,9 @@ export default function Dashboard({ session }) {
 
       const { data, error } = await supabase.rpc('my_app_context');
       if (error || !data) return legacyContext();
+      if (data.kind === 'expired') { setExpired(data); return setRole('expired'); }
       if (data.kind === 'manager') {
-        setCtx({ role: data.role || 'manager', tenant_id: data.tenant_id, tenant_name: data.tenant_name, rep_limit: data.rep_limit, invite_code: data.invite_code, is_owner: data.is_owner });
+        setCtx({ role: data.role || 'manager', tenant_id: data.tenant_id, tenant_name: data.tenant_name, rep_limit: data.rep_limit, invite_code: data.invite_code, is_owner: data.is_owner, subscription_ends_at: data.subscription_ends_at, is_trial: data.is_trial, days_left: data.days_left });
         setOverlap(!!data.overlap);
         return setRole('manager');
       }
@@ -75,6 +77,22 @@ export default function Dashboard({ session }) {
       </div>
     );
   }
+  if (role === 'expired') {
+    const when = expired && expired.ends_at ? new Date(expired.ends_at).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    return (
+      <div className="center">
+        <div className="card login">
+          <h2>{expired && expired.suspended ? 'الاشتراك موقوف' : expired && expired.is_trial ? 'التجربة انتهت' : 'الاشتراك انتهى'}</h2>
+          <p className="muted">
+            {expired && expired.tenant_name ? '«' + expired.tenant_name + '» — ' : ''}
+            {when && !(expired && expired.suspended) ? 'انتهى يوم ' + when + '. ' : ''}
+            اللوحة والبوت متوقفين لحد التجديد. كلّم المسؤول عن النظام عشان يجدد الاشتراك، وبياناتكم محفوظة زي ما هي.
+          </p>
+          <button className="btn" onClick={() => supabase.auth.signOut()}>تسجيل خروج</button>
+        </div>
+      </div>
+    );
+  }
   if (role === 'rep') return <RepApp rep={rep} email={session.user.email} />;
   const tabs = ctx && ctx.role === 'founder' ? [...TABS, ['companies', '🏢', 'الشركات']] : TABS;
 
@@ -83,10 +101,15 @@ export default function Dashboard({ session }) {
       <div className="top">
         <div>
           <h1>{APP_NAME}</h1>
-          <div className="muted" style={{ fontSize: 12 }}>👤 {ctx && ctx.role === 'founder' ? 'مؤسس' : 'مدير'}{ctx && ctx.tenant_name ? ' — ' + ctx.tenant_name : ''} · <span dir="ltr">{session.user.email}</span></div>
+          <div className="muted" style={{ fontSize: 12 }}>👤 {ctx && ctx.role === 'founder' ? 'مسؤول النظام' : 'مدير'}{ctx && ctx.tenant_name ? ' — ' + ctx.tenant_name : ''} · <span dir="ltr">{session.user.email}</span></div>
         </div>
         <button className="btn" onClick={() => supabase.auth.signOut()}>خروج</button>
       </div>
+      {ctx && ctx.days_left != null && ctx.days_left <= 5 && (
+        <div className="card" style={{ borderColor: 'var(--warn)' }}>
+          ⏳ {ctx.is_trial ? 'التجربة' : 'الاشتراك'} هيخلص بعد <b>{ctx.days_left <= 0 ? 'أقل من يوم' : ctx.days_left + (ctx.days_left === 1 ? ' يوم' : ' أيام')}</b>. كلّم المسؤول عن النظام عشان تجدد وما يقفش البوت.
+        </div>
+      )}
       {overlap && (
         <div className="card" style={{ borderColor: 'var(--danger)' }}>
           ⚠️ الحساب ده مسجّل <b>كمدير وكمندوب</b> في نفس الوقت (إيميله موجود في جدول <code>dashboard_users</code>)، عشان كده بيفتح لوحة المدير.

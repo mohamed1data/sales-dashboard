@@ -196,7 +196,7 @@ export default function Reps({ tenant }) {
           <h2 style={{ margin: 0 }}>المناديب{limit !== null ? ` (${activeCount}/${limit})` : ''}</h2>
           <button className="btn primary" disabled={full && !showForm} onClick={() => setShowForm(!showForm)}>{showForm ? 'إغلاق' : '➕ إضافة مندوب'}</button>
         </div>
-        {full && <div className="card" style={{ borderColor: 'var(--warn)' }}>وصلت للحد الأقصى من المناديب ({limit}). لو عايز تزوّد كلّم المؤسس.</div>}
+        {full && <div className="card" style={{ borderColor: 'var(--warn)' }}>وصلت للحد الأقصى من المناديب ({limit}). لو عايز تزوّد كلّم المسؤول عن النظام.</div>}
 
         {showForm && (
           <form onSubmit={addRep} className="row formbox">
