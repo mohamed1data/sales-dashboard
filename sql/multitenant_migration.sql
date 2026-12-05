@@ -213,6 +213,7 @@ create trigger trg_b_rep_limit before insert or update of active, tenant_id on p
 
 -- ---------------------------------------------------------------------
 -- 7) Row Level Security: drop every old policy of "public" and rebuild them per tenant
+--    (functions are wrapped in (select ...) so Postgres evaluates them ONCE per query instead of once per row: required for speed at scale)
 -- ---------------------------------------------------------------------
 do $$
 declare r record;
@@ -230,69 +231,69 @@ begin
   foreach t in array array['reps','clients','products','visits','visit_items','payments','collections',
                            'stock_issues','stock_issue_items','product_costs','product_requests','rep_sessions'] loop
     execute format(
-      'create policy dash_read on public.%I for select to authenticated using (tenant_id = public.current_tenant_id() and public.is_dashboard_user())', t);
+      'create policy dash_read on public.%I for select to authenticated using (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()))', t);
   end loop;
 end $$;
 
 create policy dash_update on public.collections for update to authenticated
-  using (tenant_id = public.current_tenant_id() and public.is_dashboard_user())
-  with check (tenant_id = public.current_tenant_id() and public.is_dashboard_user());
+  using (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()))
+  with check (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()));
 
 create policy dash_insert on public.reps for insert to authenticated
-  with check (tenant_id = public.current_tenant_id() and public.is_dashboard_user());
+  with check (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()));
 create policy dash_update on public.reps for update to authenticated
-  using (tenant_id = public.current_tenant_id() and public.is_dashboard_user())
-  with check (tenant_id = public.current_tenant_id() and public.is_dashboard_user());
+  using (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()))
+  with check (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()));
 
 do $$
 declare t text;
 begin
   foreach t in array array['products','product_costs'] loop
-    execute format('create policy dash_insert on public.%I for insert to authenticated with check (tenant_id = public.current_tenant_id() and public.is_dashboard_user())', t);
-    execute format('create policy dash_update on public.%I for update to authenticated using (tenant_id = public.current_tenant_id() and public.is_dashboard_user()) with check (tenant_id = public.current_tenant_id() and public.is_dashboard_user())', t);
-    execute format('create policy dash_delete on public.%I for delete to authenticated using (tenant_id = public.current_tenant_id() and public.is_dashboard_user())', t);
+    execute format('create policy dash_insert on public.%I for insert to authenticated with check (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()))', t);
+    execute format('create policy dash_update on public.%I for update to authenticated using (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user())) with check (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()))', t);
+    execute format('create policy dash_delete on public.%I for delete to authenticated using (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()))', t);
   end loop;
 end $$;
 
 create policy dash_delete on public.product_requests for delete to authenticated
-  using (tenant_id = public.current_tenant_id() and public.is_dashboard_user());
+  using (tenant_id = (select public.current_tenant_id()) and (select public.is_dashboard_user()));
 
 -- join requests: a manager sees the requests that came through HIS invite link; the founder also sees the ones without a company
 create policy dash_read on public.rep_requests for select to authenticated
-  using (public.is_dashboard_user() and (tenant_id = public.current_tenant_id() or (tenant_id is null and public.is_founder())));
+  using ((select public.is_dashboard_user()) and (tenant_id = (select public.current_tenant_id()) or (tenant_id is null and (select public.is_founder()))));
 create policy dash_delete on public.rep_requests for delete to authenticated
-  using (public.is_dashboard_user() and (tenant_id = public.current_tenant_id() or (tenant_id is null and public.is_founder())));
+  using ((select public.is_dashboard_user()) and (tenant_id = (select public.current_tenant_id()) or (tenant_id is null and (select public.is_founder()))));
 
 -- dashboard_users: everyone reads his own row, the founder reads all (writes go through the server route with the secret key)
 create policy dash_self on public.dashboard_users for select to authenticated
   using (lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')));
 create policy founder_read on public.dashboard_users for select to authenticated
-  using (public.is_founder());
+  using ((select public.is_founder()));
 
 -- tenants: a manager reads his own company (name, limit), the founder reads and edits all
 create policy tenant_read on public.tenants for select to authenticated
-  using (public.is_founder() or id = public.current_tenant_id());
-create policy founder_insert on public.tenants for insert to authenticated with check (public.is_founder());
+  using ((select public.is_founder()) or id = (select public.current_tenant_id()));
+create policy founder_insert on public.tenants for insert to authenticated with check ((select public.is_founder()));
 create policy founder_update on public.tenants for update to authenticated
-  using (public.is_founder()) with check (public.is_founder());
+  using ((select public.is_founder())) with check ((select public.is_founder()));
 
 -- ===== reps (the personal portal): only their own rows, products only of their tenant =====
 create policy rep_self on public.reps for select to authenticated using (auth_user_id = auth.uid());
 
 create policy rep_read on public.clients for select to authenticated
-  using (public.current_rep_id() is not null and (
-    rep_id = public.current_rep_id()
-    or exists (select 1 from public.visits v where v.client_id = clients.id and v.rep_id = public.current_rep_id())));
-create policy rep_read on public.collections for select to authenticated using (rep_id = public.current_rep_id());
-create policy rep_read on public.payments    for select to authenticated using (rep_id = public.current_rep_id());
-create policy rep_read on public.visits      for select to authenticated using (rep_id = public.current_rep_id());
-create policy rep_read on public.stock_issues for select to authenticated using (rep_id = public.current_rep_id());
+  using ((select public.current_rep_id()) is not null and (
+    rep_id = (select public.current_rep_id())
+    or exists (select 1 from public.visits v where v.client_id = clients.id and v.rep_id = (select public.current_rep_id()))));
+create policy rep_read on public.collections for select to authenticated using (rep_id = (select public.current_rep_id()));
+create policy rep_read on public.payments    for select to authenticated using (rep_id = (select public.current_rep_id()));
+create policy rep_read on public.visits      for select to authenticated using (rep_id = (select public.current_rep_id()));
+create policy rep_read on public.stock_issues for select to authenticated using (rep_id = (select public.current_rep_id()));
 create policy rep_read on public.visit_items for select to authenticated
-  using (exists (select 1 from public.visits v where v.id = visit_items.visit_id and v.rep_id = public.current_rep_id()));
+  using (exists (select 1 from public.visits v where v.id = visit_items.visit_id and v.rep_id = (select public.current_rep_id())));
 create policy rep_read on public.stock_issue_items for select to authenticated
-  using (exists (select 1 from public.stock_issues s where s.id = stock_issue_items.issue_id and s.rep_id = public.current_rep_id()));
+  using (exists (select 1 from public.stock_issues s where s.id = stock_issue_items.issue_id and s.rep_id = (select public.current_rep_id())));
 create policy rep_read on public.products for select to authenticated
-  using (public.current_rep_id() is not null and tenant_id = public.current_tenant_id());
+  using ((select public.current_rep_id()) is not null and tenant_id = (select public.current_tenant_id()));
 
 -- ---------------------------------------------------------------------
 -- 8) Storage (voices / invoices): the file lives in a folder named after the rep id,
@@ -304,15 +305,15 @@ drop policy if exists rep_invoices  on storage.objects;
 drop policy if exists rep_voices    on storage.objects;
 
 create policy dash_invoices on storage.objects for select to authenticated
-  using (bucket_id = 'invoices' and public.is_dashboard_user() and exists (
-    select 1 from public.reps r where r.id::text = (storage.foldername(objects.name))[1] and r.tenant_id = public.current_tenant_id()));
+  using (bucket_id = 'invoices' and (select public.is_dashboard_user()) and exists (
+    select 1 from public.reps r where r.id::text = (storage.foldername(objects.name))[1] and r.tenant_id = (select public.current_tenant_id())));
 create policy dash_voices on storage.objects for select to authenticated
-  using (bucket_id = 'voices' and public.is_dashboard_user() and exists (
-    select 1 from public.reps r where r.id::text = (storage.foldername(objects.name))[1] and r.tenant_id = public.current_tenant_id()));
+  using (bucket_id = 'voices' and (select public.is_dashboard_user()) and exists (
+    select 1 from public.reps r where r.id::text = (storage.foldername(objects.name))[1] and r.tenant_id = (select public.current_tenant_id())));
 create policy rep_invoices on storage.objects for select to authenticated
-  using (bucket_id = 'invoices' and public.current_rep_id() is not null and (storage.foldername(objects.name))[1] = public.current_rep_id()::text);
+  using (bucket_id = 'invoices' and (select public.current_rep_id()) is not null and (storage.foldername(objects.name))[1] = (select public.current_rep_id())::text);
 create policy rep_voices on storage.objects for select to authenticated
-  using (bucket_id = 'voices' and public.current_rep_id() is not null and (storage.foldername(objects.name))[1] = public.current_rep_id()::text);
+  using (bucket_id = 'voices' and (select public.current_rep_id()) is not null and (storage.foldername(objects.name))[1] = (select public.current_rep_id())::text);
 
 -- ---------------------------------------------------------------------
 -- 9) views must obey the policies of the logged-in user (before: they ran as their owner and could see everything)
@@ -357,6 +358,35 @@ begin
 end $$;
 revoke all on function public.founder_overview() from public, anon;
 grant execute on function public.founder_overview() to authenticated;
+
+-- ---------------------------------------------------------------------
+-- 11) hardening (this REPLACES the old security_fix.sql: do NOT run security_fix.sql / dashboard_policies.sql / rep_portal.sql /
+--     reps_admin.sql / catalog.sql / stock_migration.sql again: they re-create the old NON-tenant policies and would break the isolation)
+-- ---------------------------------------------------------------------
+do $$
+declare t record;
+begin
+  for t in select tablename from pg_tables where schemaname = 'public' loop
+    execute format('alter table public.%I enable row level security', t.tablename);   -- a table with RLS off is open to every logged-in user
+  end loop;
+end $$;
+revoke all on all tables    in schema public from anon;     -- the public (anon) key can not touch anything
+revoke all on all sequences in schema public from anon;
+revoke execute on all functions in schema public from public, anon;
+alter default privileges in schema public revoke all on tables    from anon;
+alter default privileges in schema public revoke all on sequences from anon;
+alter default privileges in schema public revoke execute on functions from public, anon;
+grant execute on all functions in schema public to authenticated, service_role;
+
+-- ---------------------------------------------------------------------
+-- 12) indexes for ~500 reps (every hot query of the bot and the dashboard is covered)
+-- ---------------------------------------------------------------------
+create index if not exists clients_rep_idx            on public.clients     (rep_id, created_at desc);
+create index if not exists payments_rep_idx           on public.payments    (rep_id, created_at desc);
+create index if not exists collections_rep_status_idx on public.collections (rep_id, status, due_at);
+create index if not exists visits_tenant_status_idx   on public.visits      (tenant_id, status, created_at desc);
+create index if not exists products_tenant_active_idx on public.products    (tenant_id, active);
+create index if not exists reps_tenant_active_idx     on public.reps        (tenant_id) where active;
 
 commit;
 

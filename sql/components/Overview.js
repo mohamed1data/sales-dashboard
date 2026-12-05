@@ -1,8 +1,80 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { supabase } from '../lib/supabase';
+import { supabase, TZ } from '../lib/supabase';
 import { money, num } from '../lib/format';
+
+const RANGES = [
+  ['d7', 'آخر 7 أيام'], ['d10', 'آخر 10 أيام'], ['d14', 'آخر 14 يوم'], ['d30', 'آخر 30 يوم'],
+  ['w13', 'آخر 13 أسبوع (3 شهور)'], ['m6', 'آخر 6 شهور'], ['m12', 'آخر 12 شهر'],
+];
+const wdShort = new Intl.DateTimeFormat('ar-EG', { weekday: 'short', timeZone: 'UTC' });
+const monShort = new Intl.DateTimeFormat('ar-EG', { month: 'short', timeZone: 'UTC' });
+
+// The sales chart has its own period picker: one bar per day / week / month, zeros included, computed in the database.
+function SalesChart() {
+  const [r, setR] = useState('d14');
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    setRows(null); setErr('');
+    supabase.rpc('sales_series', { p_range: r, p_timezone: TZ }).then(({ data, error }) => {
+      if (!live) return;
+      if (error) return setErr(error.message);
+      setRows(data.map((x) => ({ k: x.k, val: Number(x.val || 0), visits: Number(x.visits || 0) })));
+    });
+    return () => { live = false; };
+  }, [r]);
+
+  const unit = r[0];
+  const title = (RANGES.find((x) => x[0] === r) || ['', ''])[1];
+  const label = (k) => {
+    const dt = new Date(k + 'T12:00:00Z');
+    if (unit === 'd') return { a: Number(k.slice(8, 10)), b: wdShort.format(dt) };
+    if (unit === 'w') return { a: Number(k.slice(8, 10)) + '/' + Number(k.slice(5, 7)), b: 'أسبوع' };
+    return { a: monShort.format(dt), b: k.slice(0, 4) };
+  };
+  const max = rows ? Math.max(...rows.map((x) => x.val), 1) : 1;
+  const total = rows ? rows.reduce((s, x) => s + x.val, 0) : 0;
+  const best = rows && rows.length ? rows.reduce((a, b) => (b.val > a.val ? b : a)) : null;
+  const every = rows ? (rows.length > 20 ? 3 : rows.length > 14 ? 2 : 1) : 1;   // 30 bars: a label under every 3rd one so nothing overlaps
+  const unitWord = unit === 'd' ? 'يوم' : unit === 'w' ? 'أسبوع' : 'شهر';
+
+  return (
+    <div className="card">
+      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+        <h2 style={{ margin: 0 }}>مبيعات {title}</h2>
+        <select value={r} onChange={(e) => setR(e.target.value)}>
+          {RANGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+        </select>
+      </div>
+      {err && <div className="err">{err}</div>}
+      {!rows && !err && <div className="muted">جاري التحميل…</div>}
+      {rows && (
+        <>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 6 }}>
+            الإجمالي <b>{money(total)}</b> · المتوسط لكل {unitWord} <b>{money(total / Math.max(rows.length, 1))}</b>
+            {best && best.val > 0 ? <> · أعلى {unitWord} <b>{money(best.val)}</b> ({best.k})</> : null}
+          </div>
+          <div className="barwrap">
+            <div className="bars">
+              {rows.map((d, i) => {
+                const l = label(d.k);
+                return (
+                  <div key={d.k} className="bar" style={{ height: (d.val / max) * 100 + '%' }} title={d.k + ' — ' + money(d.val) + ' (' + num(d.visits) + ' زيارة)'}>
+                    {i % every === 0 && <span><b>{l.a}</b><i>{l.b}</i></span>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 // Aggregation happens in PostgreSQL (dashboard_overview RPC), rather than downloading
 // raw visits to the browser. This stays accurate beyond the old 1,000-row limit.
@@ -28,10 +100,7 @@ export default function Overview() {
   if (err) return <div className="card err">حصل خطأ في تحميل البيانات: {err}</div>;
   if (!stats) return <div className="muted">{range === 'custom' ? 'اختار تاريخ البداية والنهاية.' : 'جاري التحميل…'}</div>;
 
-  const wdName = new Intl.DateTimeFormat('ar-EG', { weekday: 'short', timeZone: 'UTC' });
-  const days = (stats.days || []).map((d) => ({ ...d, val: Number(d.val || 0), n: Number(String(d.k).slice(8, 10)), w: wdName.format(new Date(d.k + 'T12:00:00Z')) }));
   const byRep = stats.byRep || [];
-  const max = Math.max(...days.map((d) => d.val), 1);
 
   return (
     <>
@@ -56,18 +125,7 @@ export default function Overview() {
         <div className="kpi"><div className="l">زيارات غير مؤكدة</div><div className="v">{num(stats.drafts)}</div></div>
       </div>
 
-      <div className="card">
-        <h2>مبيعات آخر 14 يوم</h2>
-        <div className="barwrap">
-          <div className="bars">
-            {days.map((d) => (
-              <div key={d.k} className="bar" style={{ height: (d.val / max) * 100 + '%' }} title={d.k + ' — ' + money(d.val)}>
-                <span><b>{d.n}</b><i>{d.w}</i></span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      <SalesChart />
 
       <div className="card">
         <h2>أداء المناديب</h2>
