@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { money, num, shortDay } from '../lib/format';
+import { money, num } from '../lib/format';
 
 // Aggregation happens in PostgreSQL (dashboard_overview RPC), rather than downloading
 // raw visits to the browser. This stays accurate beyond the old 1,000-row limit.
@@ -28,7 +28,8 @@ export default function Overview() {
   if (err) return <div className="card err">حصل خطأ في تحميل البيانات: {err}</div>;
   if (!stats) return <div className="muted">{range === 'custom' ? 'اختار تاريخ البداية والنهاية.' : 'جاري التحميل…'}</div>;
 
-  const days = (stats.days || []).map((d) => ({ ...d, val: Number(d.val || 0), label: shortDay(d.k + 'T12:00:00Z') }));
+  const wdName = new Intl.DateTimeFormat('ar-EG', { weekday: 'short', timeZone: 'UTC' });
+  const days = (stats.days || []).map((d) => ({ ...d, val: Number(d.val || 0), n: Number(String(d.k).slice(8, 10)), w: wdName.format(new Date(d.k + 'T12:00:00Z')) }));
   const byRep = stats.byRep || [];
   const max = Math.max(...days.map((d) => d.val), 1);
 
@@ -61,7 +62,7 @@ export default function Overview() {
           <div className="bars">
             {days.map((d) => (
               <div key={d.k} className="bar" style={{ height: (d.val / max) * 100 + '%' }} title={d.k + ' — ' + money(d.val)}>
-                <span>{d.label}</span>
+                <span><b>{d.n}</b><i>{d.w}</i></span>
               </div>
             ))}
           </div>
