@@ -135,3 +135,24 @@ pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; }
 
 /* keep the page usable if the user prefers less motion / printing */
 @media print { .tabs, .top button, .btn { display: none !important; } }
+
+/* ===================== UI fixes (paste at the END of app/globals.css) ===================== */
+
+/* "خروج" and every other button: never break a word into letters, never get squeezed by a long email next to it */
+.btn { white-space: nowrap; flex-shrink: 0; overflow-wrap: normal; word-break: normal; }
+.top > div:first-child { min-width: 0; }
+.top .muted { overflow-wrap: anywhere; }
+
+/* chart: each day label is exactly as wide as its bar and centred under it (number + weekday) */
+.barwrap { padding-bottom: 40px; }
+.bar span { left: 0; right: 0; width: 100%; transform: none; bottom: -36px; text-align: center; white-space: normal; line-height: 1.25; }
+.bar span b { display: block; font-size: 12px; font-weight: 600; color: var(--text); }
+.bar span i { display: block; font-style: normal; font-size: 10px; color: var(--muted); }
+
+@media (max-width: 720px) {
+  .bar:nth-child(even) span { display: block; }   /* the old rule hid every second label: all 14 days show now */
+  .bar span i { display: none; }                  /* on a phone only the day number fits under each bar */
+  .bar span b { font-size: 10px; }
+  .bar span { bottom: -22px; }
+  .barwrap { padding-bottom: 26px; }
+}
