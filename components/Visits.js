@@ -30,6 +30,7 @@ export default function Visits({ mine = false }) {
       .order('created_at', { ascending: false }).range(offset, offset + PAGE);   // PAGE+1 rows: the extra one tells us if there is more
     if (f.rep) q = q.eq('rep_id', f.rep);
     if (f.status) q = q.eq('status', f.status);
+    else q = q.eq('status', 'confirmed');   // default: only real (confirmed) visits; drafts and cancelled ones are shown only when picked from the filter
     if (f.from) q = q.gte('created_at', new Date(f.from + 'T00:00:00').toISOString());
     if (f.to) q = q.lte('created_at', new Date(f.to + 'T23:59:59').toISOString());
     if (nameFilter) q = q.ilike('clients.name', '%' + nameFilter + '%');
@@ -58,8 +59,7 @@ export default function Visits({ mine = false }) {
           </select>
         )}
         <select value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })}>
-          <option value="">كل الحالات</option>
-          <option value="confirmed">مؤكدة</option>
+          <option value="">المؤكدة (الافتراضي)</option>
           <option value="draft">مسودة</option>
           <option value="cancelled">ملغية</option>
         </select>
